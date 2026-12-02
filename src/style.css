@@ -23,3 +23,15 @@
 .source-empty{flex:1;min-height:0;justify-content:center;padding:16px 4px}
 .pages-empty{flex:1;min-height:0;justify-content:center}
 @media(max-width:650px){.pages-heading-right{gap:8px}.docs-link{font-size:11px;gap:5px}.docs-link svg{width:15px;height:15px}.pages-heading{align-items:center}}
+
+/* v2: bulk selection and rotation in the output strip */
+.output-card.selected{border-color:#9290ff;background:#20254a;box-shadow:inset 0 0 0 1px #9290ff}
+.output-card .output-select{position:absolute;top:10px;right:10px;z-index:4;width:19px;height:19px;accent-color:#8e8cff;cursor:pointer}
+.output-card .page-preview img{transition:transform .16s ease;transform-origin:center center}
+.output-selected-count{color:#a6b3c9;font-size:11px;white-space:nowrap}
+.output-action{padding:7px 9px;border:1px solid #364157;border-radius:7px;background:#202b40;white-space:nowrap}
+.output-action:not(:disabled):hover{background:#33405b}
+.output-heading-right{flex-wrap:wrap}
+.output-tools{flex-wrap:wrap;gap:7px 10px}
+@media(max-width:1100px){.output-heading-right{justify-content:flex-start}.output-tools{width:100%}}
+@media(max-width:650px){.output-heading-right{width:100%}.output-tools{gap:5px 9px}.output-action{font-size:11px}}

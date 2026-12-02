@@ -1,16 +1,17 @@
 # PDF Organizer 
 
-A lightweight, browser-based tool for combining and rearranging pages from multiple PDF files. PDF contents are processed on your device, with no backend or file-upload service. The app is a plain static site that can be hosted directly on GitHub Pages; it does not require Vite, Node.js, npm, or a build step.
+A lightweight, browser-based tool for combining, rotating, and rearranging PDF pages and images. PDF contents are processed on your device, with no backend or file-upload service. The app is a plain static site that can be hosted directly on GitHub Pages; it does not require Vite, Node.js, npm, or a build step.
 
 ## Features
 
-- Add multiple PDF documents using the file picker or drag and drop.
+- Add multiple PDFs or JPEG, PNG, and WebP images using the file picker or drag and drop. Images become single-page PDFs in memory.
 - Browse source documents with page thumbnails and full-page previews.
 - Select individual pages, select all, or Shift-click to select a range.
 - Add selected pages to the beginning or end of the output document.
 - Drag pages to reorder the horizontally scrolling output strip.
-- Remove individual output pages or remove a source document and its associated pages.
-- Undo or redo changes to the output arrangement.
+- Select individual output pages using the checkboxes (or by clicking a page), Shift-click a range, or select all; remove or rotate selected pages 90° clockwise. Rotate repeatedly for 180° or 270° turns.
+- Remove a source document and its associated pages.
+- Undo or redo output rearrangement, page removal, and rotation.
 - Choose an output filename, generate a merged PDF, and download it.
 - Process PDFs entirely in the browser, without sending their contents to a server.
 
@@ -20,7 +21,8 @@ A lightweight, browser-based tool for combining and rearranging pages from multi
 - Digital signatures, complex interactive forms, bookmarks, and certain document-level metadata may not survive page extraction.
 - Large documents can use substantial browser memory and may take longer to render or export.
 - There is no saved workspace: refreshing the page resets the current session.
-- This app rearranges existing pages; it does not edit text or graphics within a page.
+- JPEG, PNG, and WebP are supported; other image formats are not. Images are embedded as single-page PDFs at their natural aspect ratio; very large images may increase file size.
+- This app rearranges and rotates pages; it does not edit text or graphics within a page.
 
 ## Run locally
 

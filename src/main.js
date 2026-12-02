@@ -32,7 +32,7 @@ const [{ module: pdfjsLib, local: localPdfJs }, PDFLib, Sortable] = await Promis
   loadGlobal('./vendor/pdf-lib.min.js', 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js', 'PDFLib'),
   loadGlobal('./vendor/Sortable.min.js', 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js', 'Sortable')
 ]);
-const { PDFDocument } = PDFLib;
+const { PDFDocument, degrees } = PDFLib;
 pdfjsLib.GlobalWorkerOptions.workerSrc = localPdfJs
   ? new URL('../vendor/pdf.worker.min.mjs', import.meta.url).href
   : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.worker.min.mjs';
@@ -41,6 +41,8 @@ const $ = (id) => document.getElementById(id);
 const files = new Map();
 let activeId = null;
 let selected = new Set();
+let outputSelected = new Set();
+let lastOutputSelected = null;
 let lastSelected = null;
 let output = [];
 let history = [];
@@ -54,6 +56,36 @@ let nextId = 1;
 
 const id = () => `item-${nextId++}`;
 const basename = (name) => name.replace(/\.pdf$/i, '');
+const IMAGE_EXTENSIONS = /\.(jpe?g|png|webp)$/i;
+const isImage = (file) => IMAGE_EXTENSIONS.test(file.name) || ['image/jpeg', 'image/png', 'image/webp'].includes(file.type);
+
+// Convert an image into a single-page PDF in memory, using its original pixel
+// dimensions as the page dimensions. WebP is converted to PNG via canvas.
+async function imageAsPdf(file) {
+  const pdfDocument = await PDFDocument.create();
+  let image;
+  const data = new Uint8Array(await file.arrayBuffer());
+  if (file.type === 'image/jpeg' || /\.jpe?g$/i.test(file.name)) {
+    image = await pdfDocument.embedJpg(data);
+  } else if (file.type === 'image/png' || /\.png$/i.test(file.name)) {
+    image = await pdfDocument.embedPng(data);
+  } else {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      const png = await new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Image conversion failed.')), 'image/png'));
+      image = await pdfDocument.embedPng(new Uint8Array(await png.arrayBuffer()));
+    } finally { bitmap.close(); }
+  }
+  // PDF viewers have practical page-size limits (usually 14,400 points).
+  const fit = Math.min(1, 14400 / Math.max(image.width, image.height));
+  const page = pdfDocument.addPage([image.width * fit, image.height * fit]);
+  page.drawImage(image, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
+  return new Uint8Array(await pdfDocument.save());
+}
 
 function toast(message, error = false) {
   const el = $('toast');
@@ -73,6 +105,7 @@ function saveHistory() {
 function updateOutput(next, { remember = true } = {}) {
   if (remember) saveHistory();
   output = next;
+  syncOutputSelection();
   renderOutput();
 }
 
@@ -80,6 +113,7 @@ function undo() {
   if (!history.length || generating) return;
   future.push(output.map((item) => ({ ...item })));
   output = history.pop();
+  syncOutputSelection();
   renderOutput();
 }
 
@@ -87,6 +121,7 @@ function redo() {
   if (!future.length || generating) return;
   history.push(output.map((item) => ({ ...item })));
   output = future.pop();
+  syncOutputSelection();
   renderOutput();
 }
 
@@ -104,7 +139,7 @@ function renderFiles() {
     el.setAttribute('aria-label', `View ${file.name}`);
     const icon = document.createElement('div');
     icon.className = 'file-icon';
-    icon.textContent = 'PDF';
+    icon.textContent = file.kind === 'image' ? 'IMG' : 'PDF';
     const info = document.createElement('div');
     info.className = 'file-details';
     const name = document.createElement('strong');
@@ -149,6 +184,7 @@ function removeFile(fileId) {
   future = future.map(withoutFile);
   if (affected) future = [];
   output = nextOutput;
+  syncOutputSelection();
 
   if (activeId === fileId) {
     activeId = files.keys().next().value ?? null;
@@ -175,15 +211,16 @@ async function addFiles(fileList) {
   let success = 0;
   try {
     for (const raw of candidates) {
-      if (raw.type !== 'application/pdf' && !raw.name.toLowerCase().endsWith('.pdf')) {
-        toast(`Skipped ${raw.name}: not a PDF.`, true);
+      const image = isImage(raw);
+      if (!image && raw.type !== 'application/pdf' && !raw.name.toLowerCase().endsWith('.pdf')) {
+        toast(`Skipped ${raw.name}: unsupported file type.`, true);
         continue;
       }
       try {
-        const bytes = new Uint8Array(await raw.arrayBuffer());
+        const bytes = image ? await imageAsPdf(raw) : new Uint8Array(await raw.arrayBuffer());
         const loadingTask = pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false });
         const pdf = await loadingTask.promise;
-        const item = { id: id(), name: raw.name, bytes, pdf, pageCount: pdf.numPages, thumbs: new Map(), loadingThumbs: new Map() };
+        const item = { id: id(), name: raw.name, kind: image ? 'image' : 'pdf', bytes, pdf, pageCount: pdf.numPages, thumbs: new Map(), loadingThumbs: new Map() };
         files.set(item.id, item);
         success++;
         if (!activeId) activeId = item.id;
@@ -191,10 +228,10 @@ async function addFiles(fileList) {
         if (activeId === item.id) renderPages();
       } catch (error) {
         console.warn('Unable to read PDF:', error);
-        toast(`Could not open ${raw.name}. Password-protected or damaged PDFs are not supported.`, true);
+        toast(`Could not open ${raw.name}. The file may be damaged or unsupported.`, true);
       }
     }
-    if (success) toast(`Added ${success} PDF ${success === 1 ? 'file' : 'files'}.`);
+    if (success) toast(`Added ${success} ${success === 1 ? 'file' : 'files'}.`);
   } finally {
     adding = false;
     $('add-file').disabled = false;
@@ -340,12 +377,74 @@ function refreshSelection() {
 
 function addSelected(position) {
   if (!selected.size || !activeId || generating) return;
-  const additions = [...selected].sort((a, b) => a - b).map((pageNum) => ({ id: id(), fileId: activeId, pageNum }));
+  const additions = [...selected].sort((a, b) => a - b).map((pageNum) => ({ id: id(), fileId: activeId, pageNum, rotation: 0 }));
   updateOutput(position === 'start' ? [...additions, ...output] : [...output, ...additions]);
   selected.clear();
   lastSelected = null;
   refreshSelection();
   toast(`Added ${additions.length} ${additions.length === 1 ? 'page' : 'pages'} to the ${position}.`);
+}
+
+function syncOutputSelection() {
+  const validIds = new Set(output.map((page) => page.id));
+  outputSelected = new Set([...outputSelected].filter((pageId) => validIds.has(pageId)));
+  if (lastOutputSelected && !validIds.has(lastOutputSelected)) lastOutputSelected = null;
+}
+
+function toggleOutputSelection(itemId, range = false) {
+  const index = output.findIndex((page) => page.id === itemId);
+  const anchor = output.findIndex((page) => page.id === lastOutputSelected);
+  if (range && anchor !== -1 && index !== -1) {
+    for (let i = Math.min(anchor, index); i <= Math.max(anchor, index); i++) outputSelected.add(output[i].id);
+  } else if (outputSelected.has(itemId)) outputSelected.delete(itemId);
+  else outputSelected.add(itemId);
+  lastOutputSelected = itemId;
+  refreshOutputSelection();
+}
+
+function refreshOutputSelection() {
+  $('output-selection-count').textContent = `${outputSelected.size} selected`;
+  $('output-select-all').disabled = !output.length || generating;
+  $('output-deselect').disabled = !outputSelected.size || generating;
+  $('remove-selected').disabled = !outputSelected.size || generating;
+  $('rotate-selected').disabled = !outputSelected.size || generating;
+  for (const card of $('output-strip').children) {
+    const checked = outputSelected.has(card.dataset.itemId);
+    card.classList.toggle('selected', checked);
+    const checkbox = card.querySelector('.output-select');
+    if (checkbox) checkbox.checked = checked;
+  }
+}
+
+function removeOutputSelected() {
+  if (!outputSelected.size || generating) return;
+  const count = outputSelected.size;
+  updateOutput(output.filter((page) => !outputSelected.has(page.id)));
+  outputSelected.clear();
+  lastOutputSelected = null;
+  refreshOutputSelection();
+  toast(`Removed ${count} ${count === 1 ? 'page' : 'pages'} from output.`);
+}
+
+function rotateOutputSelected() {
+  if (!outputSelected.size || generating) return;
+  const count = outputSelected.size;
+  updateOutput(output.map((page) => outputSelected.has(page.id)
+    ? { ...page, rotation: ((page.rotation || 0) + 90) % 360 }
+    : page));
+  toast(`Rotated ${count} ${count === 1 ? 'page' : 'pages'} 90° clockwise.`);
+}
+
+function applyThumbRotation(holder, angle) {
+  holder.classList.toggle('is-sideways', angle === 90 || angle === 270);
+  const img = holder.querySelector('img');
+  if (!img) return;
+  img.style.transform = `rotate(${angle}deg)`;
+  if (angle === 90 || angle === 270) {
+    // Swap fitted image dimensions so the rotated page stays inside the thumbnail.
+    img.style.width = `${holder.clientHeight}px`;
+    img.style.height = `${holder.clientWidth}px`;
+  }
 }
 
 function renderOutput() {
@@ -364,18 +463,21 @@ function renderOutput() {
     card.className = 'output-card';
     card.dataset.itemId = item.id;
     card.tabIndex = 0;
-    card.setAttribute('aria-label', `Output page ${index + 1}, ${file.name} page ${item.pageNum}. Drag to reorder.`);
+    card.setAttribute('aria-label', `Output page ${index + 1}, ${file.name} page ${item.pageNum}. Drag to reorder; use checkbox to select.`);
     const position = document.createElement('span');
     position.className = 'output-position';
     position.textContent = String(index + 1);
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'output-remove';
-    remove.textContent = '×';
-    remove.title = 'Remove this page';
-    remove.setAttribute('aria-label', `Remove output page ${index + 1}`);
-    remove.addEventListener('click', () => {
-      if (!generating) updateOutput(output.filter((p) => p.id !== item.id));
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'output-select';
+    checkbox.checked = outputSelected.has(item.id);
+    checkbox.title = `Select output page ${index + 1}`;
+    checkbox.setAttribute('aria-label', checkbox.title);
+    checkbox.addEventListener('pointerdown', (event) => event.stopPropagation());
+    checkbox.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (generating) { event.preventDefault(); return; }
+      toggleOutputSelection(item.id, event.shiftKey);
     });
     const thumb = document.createElement('div');
     thumb.className = 'page-preview';
@@ -386,17 +488,35 @@ function renderOutput() {
     label.title = file.name;
     const number = document.createElement('span');
     number.className = 'output-page-label';
-    number.textContent = `Original page ${item.pageNum}`;
-    card.append(position, remove, thumb, label, number);
+    number.textContent = `Page ${item.pageNum}${item.rotation ? ` · ${item.rotation}°` : ''}`;
+    card.append(position, checkbox, thumb, label, number);
+    card.addEventListener('click', (event) => {
+      if (event.target === checkbox || generating) return;
+      toggleOutputSelection(item.id, event.shiftKey);
+    });
+    card.addEventListener('keydown', (event) => {
+      if (event.target === card && (event.key === 'Enter' || event.key === ' ')) {
+        event.preventDefault(); toggleOutputSelection(item.id, event.shiftKey);
+      }
+    });
     card.addEventListener('dblclick', (event) => {
-      if (event.target !== remove) showPreview(item.fileId, item.pageNum);
+      if (event.target !== checkbox) showPreview(item.fileId, item.pageNum, item.rotation || 0);
     });
     strip.append(card);
     thumbnailInto(item.fileId, item.pageNum, thumb);
+    const rotation = item.rotation || 0;
+    if (rotation) {
+      const observer = new MutationObserver(() => {
+        if (thumb.querySelector('img')) { applyThumbRotation(thumb, rotation); observer.disconnect(); }
+      });
+      observer.observe(thumb, { childList: true });
+      if (thumb.querySelector('img')) { applyThumbRotation(thumb, rotation); observer.disconnect(); }
+    }
   });
+  refreshOutputSelection();
 }
 
-async function showPreview(fileId, pageNum) {
+async function showPreview(fileId, pageNum, rotation = 0) {
   const file = files.get(fileId);
   if (!file) return;
   const dialog = $('preview-dialog');
@@ -406,7 +526,10 @@ async function showPreview(fileId, pageNum) {
   try {
     const page = await file.pdf.getPage(pageNum);
     const base = page.getViewport({ scale: 1 });
-    const viewport = page.getViewport({ scale: Math.min(2, 1000 / base.width, 1300 / base.height) });
+    const viewport = page.getViewport({
+      scale: Math.min(2, 1000 / base.width, 1300 / base.height),
+      rotation: (base.rotation + rotation) % 360
+    });
     const canvas = document.createElement('canvas');
     canvas.width = Math.ceil(viewport.width);
     canvas.height = Math.ceil(viewport.height);
@@ -436,6 +559,8 @@ async function generate() {
         sources.set(item.fileId, await PDFDocument.load(file.bytes, { ignoreEncryption: false }));
       }
       const [page] = await result.copyPages(sources.get(item.fileId), [item.pageNum - 1]);
+      const originalAngle = page.getRotation().angle;
+      page.setRotation(degrees(((originalAngle + (item.rotation || 0)) % 360 + 360) % 360));
       result.addPage(page);
     }
     const bytes = await result.save();
@@ -467,7 +592,8 @@ const sortable = Sortable.create($('output-strip'), {
   scrollSpeed: 14,
   ghostClass: 'sortable-ghost',
   chosenClass: 'sortable-chosen',
-  filter: '.output-remove',
+  filter: '.output-select',
+  preventOnFilter: false,
   onEnd(event) {
     if (event.oldIndex == null || event.newIndex == null || event.oldIndex === event.newIndex || generating) return;
     const reordered = output.slice();
@@ -489,6 +615,15 @@ $('select-all').addEventListener('click', () => {
 $('clear-selection').addEventListener('click', () => { selected.clear(); lastSelected = null; refreshSelection(); });
 $('add-start').addEventListener('click', () => addSelected('start'));
 $('add-end').addEventListener('click', () => addSelected('end'));
+$('output-select-all').addEventListener('click', () => {
+  outputSelected = new Set(output.map((page) => page.id));
+  refreshOutputSelection();
+});
+$('output-deselect').addEventListener('click', () => {
+  outputSelected.clear(); lastOutputSelected = null; refreshOutputSelection();
+});
+$('remove-selected').addEventListener('click', removeOutputSelected);
+$('rotate-selected').addEventListener('click', rotateOutputSelected);
 $('undo').addEventListener('click', undo);
 $('redo').addEventListener('click', redo);
 $('clear-output').addEventListener('click', () => {
